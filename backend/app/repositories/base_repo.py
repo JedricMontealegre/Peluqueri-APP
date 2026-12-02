@@ -1,7 +1,10 @@
 from datetime import date
 from typing import Generic, TypeVar, Type, List, Optional
 from sqlalchemy.orm import Session
-from app.models.domain import User, UserRole, Schedule, Appointment, Service, AppointmentStatus
+from app.models.domain import (
+    User, UserRole, Schedule, Appointment, Service, AppointmentStatus, AppointmentService,
+    CalendarSyncTask, CalendarAction
+)
 
 ModelType = TypeVar("ModelType")
 
@@ -99,6 +102,30 @@ class ServiceRepository(BaseRepository[Service]):
     def list_all_ordered(self) -> List[Service]:
         return self.db.query(Service).order_by(Service.id.asc()).all()
 
+    def get_by_name(self, name: str) -> Optional[Service]:
+        return self.db.query(Service).filter(Service.name == name).first()
+
+    def list_by_ids(self, service_ids: List[int]) -> List[Service]:
+        return self.db.query(Service).filter(Service.id.in_(service_ids)).all()
+
+    def list_active_ordered(self) -> List[Service]:
+        return (
+            self.db.query(Service)
+            .filter(Service.is_active == True)
+            .order_by(Service.id.asc())
+            .all()
+        )
+
+
+class CalendarTaskRepository(BaseRepository[CalendarSyncTask]):
+    def __init__(self, db: Session):
+        super().__init__(CalendarSyncTask, db)
+
+    def enqueue(self, appointment_id: int, action: CalendarAction) -> CalendarSyncTask:
+        task = CalendarSyncTask(appointment_id=appointment_id, action=action)
+        self.db.add(task)
+        return task
+
 
 class AppointmentRepository(BaseRepository[Appointment]):
     def __init__(self, db: Session):
@@ -144,6 +171,12 @@ class AppointmentRepository(BaseRepository[Appointment]):
             )
             .first()
         )
+
+    def delete_items(self, appointment_id: int) -> None:
+        self.db.query(AppointmentService).filter(
+            AppointmentService.appointment_id == appointment_id
+        ).delete(synchronize_session=False)
+        self.db.flush()
 
     def get_appointment_detail(self, appointment_id: int):
         return (

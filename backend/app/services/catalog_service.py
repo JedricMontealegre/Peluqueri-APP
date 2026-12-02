@@ -1,6 +1,7 @@
 from typing import List
 from sqlalchemy.orm import Session
 
+from app.models.domain import CATEGORY_ORDER
 from app.repositories.base_repo import ServiceRepository, UserRepository
 from app.schemas.dtos import ServiceResponse, HairdresserPublicResponse
 
@@ -13,7 +14,10 @@ class CatalogService:
         self.user_repo = UserRepository(db)
 
     def list_services(self) -> List[ServiceResponse]:
-        services = self.service_repo.list_all_ordered()
+        services = sorted(
+            self.service_repo.list_active_ordered(),
+            key=lambda s: (CATEGORY_ORDER.index(s.category), s.id),
+        )
         return [ServiceResponse.model_validate(s) for s in services]
 
     def list_available_hairdressers(self) -> List[HairdresserPublicResponse]:

@@ -1,7 +1,7 @@
 from datetime import time
 from sqlalchemy.orm import Session
 from passlib.context import CryptContext
-from app.models.domain import User, UserRole, Service, Schedule
+from app.models.domain import User, UserRole, Service, ServiceCategory, Schedule
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -46,9 +46,10 @@ def run_seeders(db: Session):
 
     # 3. Catálogo de Servicios (FR-03)
     services = [
-        Service(name="Corte de Cabello", description="Corte clásico o moderno con lavado", duration_minutes=30, price=25000),
-        Service(name="Tinte Completo", description="Coloración profesional y tratamiento hidratante", duration_minutes=90, price=95000),
-        Service(name="Tratamiento Capilar", description="Keratina y restauración profunda", duration_minutes=60, price=70000),
+        Service(name="Corte de Cabello", description="Corte clásico o moderno con lavado", category=ServiceCategory.CORTE, duration_minutes=30, price=25000),
+        Service(name="Arreglo de Barba", description="Perfilado y arreglo de barba", category=ServiceCategory.BARBA, duration_minutes=20, price=15000),
+        Service(name="Tinte Completo", description="Coloración profesional y tratamiento hidratante", category=ServiceCategory.COLOR, duration_minutes=90, price=95000),
+        Service(name="Tratamiento Capilar", description="Keratina y restauración profunda", category=ServiceCategory.TRATAMIENTO, duration_minutes=60, price=70000),
     ]
     db.add_all(services)
     db.commit()
