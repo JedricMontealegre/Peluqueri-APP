@@ -1,5 +1,6 @@
 import json
-from datetime import date, time, datetime, timedelta
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 from typing import List, Optional
 import redis
 from fastapi import HTTPException, status
@@ -7,11 +8,19 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models.domain import User, UserRole, Appointment, AppointmentStatus
+from app.models.domain import (
+    User, UserRole, Appointment, AppointmentStatus, AppointmentService, CATEGORY_ORDER,
+    CalendarAction,
+)
+from app.rules import (
+    SelectionError, add_minutes, overlaps, validate_selection,
+    total_price, total_minutes, free_slots, is_past,
+)
 from app.repositories.base_repo import (
     UserRepository,
     ServiceRepository,
     AppointmentRepository,
+    CalendarTaskRepository,
 )
 from app.schemas.dtos import (
     TimeSlotResponse,
@@ -19,6 +28,7 @@ from app.schemas.dtos import (
     AppointmentCreateRequest,
     AppointmentRescheduleRequest,
     AppointmentResponse,
+    AppointmentItemResponse,
 )
 
 
@@ -33,20 +43,27 @@ class BookingService:
         self.user_repo = UserRepository(db)
         self.service_repo = ServiceRepository(db)
         self.appt_repo = AppointmentRepository(db)
+        self.calendar_repo = CalendarTaskRepository(db)
         self.redis = self._init_redis()
 
     def _init_redis(self) -> Optional[redis.Redis]:
         try:
-            client = redis.from_url(settings.REDIS_URL, decode_responses=True)
+            client = redis.from_url(
+                settings.REDIS_URL,
+                decode_responses=True,
+                socket_timeout=1,
+                socket_connect_timeout=1,
+            )
             client.ping()
             return client
         except Exception:
             return None
 
     def _cache_key(
-        self, hairdresser_id: int, target_date: date, service_id: Optional[int]
+        self, hairdresser_id: int, target_date: date, service_ids: List[int]
     ) -> str:
-        return f"availability:{hairdresser_id}:{target_date.isoformat()}:{service_id or 0}"
+        ids = "-".join(str(i) for i in sorted(service_ids)) or "0"
+        return f"availability:{hairdresser_id}:{target_date.isoformat()}:{ids}"
 
     def _invalidate_availability_cache(
         self, hairdresser_id: int, target_date: date
@@ -55,20 +72,54 @@ class BookingService:
             return
         try:
             pattern = f"availability:{hairdresser_id}:{target_date.isoformat()}:*"
-            keys = self.redis.keys(pattern)
+            keys = list(self.redis.scan_iter(match=pattern))
             if keys:
                 self.redis.delete(*keys)
         except Exception:
             pass
 
     @staticmethod
-    def _add_minutes(base_time: time, minutes: int) -> time:
-        dt = datetime.combine(date.today(), base_time) + timedelta(minutes=minutes)
-        return dt.time()
+    def _now() -> datetime:
+        return datetime.now(ZoneInfo(settings.TIMEZONE)).replace(tzinfo=None)
 
-    @staticmethod
-    def _overlaps(start_a: time, end_a: time, start_b: time, end_b: time) -> bool:
-        return start_a < end_b and end_a > start_b
+    def _without_past_slots(
+        self, response: AvailabilityResponse
+    ) -> AvailabilityResponse:
+        now = self._now()
+        response.slots = [
+            slot for slot in response.slots
+            if not is_past(response.date, slot.start_time, now)
+        ]
+        return response
+
+    def _enqueue_calendar(self, appointment_id: int, action: CalendarAction) -> None:
+        if settings.calendar_enabled:
+            self.calendar_repo.enqueue(appointment_id, action)
+
+    _add_minutes = staticmethod(add_minutes)
+    _overlaps = staticmethod(overlaps)
+
+    def _load_selection(self, service_ids: List[int]):
+        unique_ids = list(dict.fromkeys(service_ids))
+        found = self.service_repo.list_by_ids(unique_ids)
+        if len(found) != len(unique_ids):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Servicio no encontrado",
+            )
+        inactive = [s.name for s in found if not s.is_active]
+        if inactive:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"El servicio {inactive[0]} ya no está disponible",
+            )
+        try:
+            validate_selection([s.category for s in found])
+        except SelectionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            )
+        return sorted(found, key=lambda s: CATEGORY_ORDER.index(s.category))
 
     # =========================================================
     # MOTOR DE DISPONIBILIDAD CON CACHÉ REDIS (FR-04 / NFR-01)
@@ -78,7 +129,7 @@ class BookingService:
         self,
         hairdresser_id: int,
         target_date: date,
-        service_id: Optional[int] = None,
+        service_ids: Optional[List[int]] = None,
     ) -> AvailabilityResponse:
         hairdresser = self.user_repo.get_by_id(hairdresser_id)
         if not hairdresser or hairdresser.role != UserRole.HAIRDRESSER:
@@ -87,25 +138,21 @@ class BookingService:
                 detail="Peluquero no encontrado",
             )
 
+        service_ids = list(service_ids or [])
         duration = self.SLOT_STEP_MINUTES
-        if service_id is not None:
-            service = self.service_repo.get_by_id(service_id)
-            if not service:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail="Servicio no encontrado",
-                )
-            duration = service.duration_minutes
+        if service_ids:
+            selection = self._load_selection(service_ids)
+            duration = total_minutes(s.duration_minutes for s in selection)
 
         # 1. Consultar caché en Redis (NFR-01 < 1.5s)
-        cache_key = self._cache_key(hairdresser_id, target_date, service_id)
+        cache_key = self._cache_key(hairdresser_id, target_date, service_ids)
         if self.redis:
             try:
                 cached_raw = self.redis.get(cache_key)
                 if cached_raw:
                     data = json.loads(cached_raw)
                     data["cached"] = True
-                    return AvailabilityResponse(**data)
+                    return self._without_past_slots(AvailabilityResponse(**data))
             except Exception:
                 pass
 
@@ -118,36 +165,24 @@ class BookingService:
             hairdresser_id, target_date, lock_rows=False
         )
 
+        busy = [(appt.start_time, appt.end_time) for appt in booked]
         slots: List[TimeSlotResponse] = []
         for sched in schedules:
-            cursor = sched.start_time
-            while True:
-                slot_end = self._add_minutes(cursor, duration)
-                # Evitar desbordamiento de medianoche o fuera del turno
-                if slot_end <= cursor or slot_end > sched.end_time:
-                    break
-
-                has_conflict = any(
-                    self._overlaps(cursor, slot_end, appt.start_time, appt.end_time)
-                    for appt in booked
-                )
-                if not has_conflict:
-                    slots.append(
-                        TimeSlotResponse(
-                            start_time=cursor, end_time=slot_end, available=True
-                        )
+            for slot_start, slot_end in free_slots(
+                sched.start_time, sched.end_time, duration, self.SLOT_STEP_MINUTES, busy
+            ):
+                slots.append(
+                    TimeSlotResponse(
+                        start_time=slot_start, end_time=slot_end, available=True
                     )
-
-                next_cursor = self._add_minutes(cursor, self.SLOT_STEP_MINUTES)
-                if next_cursor <= cursor:
-                    break
-                cursor = next_cursor
+                )
 
         response = AvailabilityResponse(
             hairdresser_id=hairdresser.id,
             hairdresser_name=hairdresser.full_name,
             date=target_date,
-            service_id=service_id,
+            service_id=service_ids[0] if len(service_ids) == 1 else None,
+            service_ids=service_ids,
             duration_minutes=duration,
             slots=slots,
             cached=False,
@@ -164,7 +199,7 @@ class BookingService:
             except Exception:
                 pass
 
-        return response
+        return self._without_past_slots(response)
 
     # =========================================================
     # CREACIÓN DE CITA CON BLOQUEO TRANSACCIONAL (FR-02 / NFR-03)
@@ -215,14 +250,27 @@ class BookingService:
                 detail="Peluquero no encontrado",
             )
 
-        service = self.service_repo.get_by_id(payload.service_id)
-        if not service:
+        if is_past(payload.appointment_date, payload.start_time, self._now()):
             raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Servicio no encontrado",
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No se puede reservar en una fecha u hora pasada",
             )
 
-        end_time = self._add_minutes(payload.start_time, service.duration_minutes)
+        selection = self._load_selection(payload.service_ids)
+        price_total = total_price(s.price for s in selection)
+        minutes_total = total_minutes(s.duration_minutes for s in selection)
+        items = [
+            AppointmentService(
+                service_id=s.id,
+                category=s.category,
+                service_name=s.name,
+                price=s.price,
+                duration_minutes=s.duration_minutes,
+            )
+            for s in selection
+        ]
+
+        end_time = self._add_minutes(payload.start_time, minutes_total)
 
         # Verificar que caiga dentro del horario laboral del peluquero
         day_of_week = payload.appointment_date.weekday()
@@ -267,7 +315,12 @@ class BookingService:
                 payload.start_time,
             )
             if cancelled_row:
-                cancelled_row.service_id = service.id
+                self.appt_repo.delete_items(cancelled_row.id)
+                self.db.expire(cancelled_row, ["items"])
+                cancelled_row.items = items
+                cancelled_row.service_id = selection[0].id
+                cancelled_row.total_price = price_total
+                cancelled_row.total_duration_minutes = minutes_total
                 cancelled_row.client_id = client_id
                 cancelled_row.guest_name = guest_name
                 cancelled_row.guest_phone = guest_phone
@@ -278,7 +331,10 @@ class BookingService:
             else:
                 saved_appt = Appointment(
                     hairdresser_id=hairdresser.id,
-                    service_id=service.id,
+                    service_id=selection[0].id,
+                    items=items,
+                    total_price=price_total,
+                    total_duration_minutes=minutes_total,
                     client_id=client_id,
                     guest_name=guest_name,
                     guest_phone=guest_phone,
@@ -290,6 +346,8 @@ class BookingService:
                 )
                 self.db.add(saved_appt)
 
+            self.db.flush()
+            self._enqueue_calendar(saved_appt.id, CalendarAction.CREATE)
             self.db.commit()
             self.db.refresh(saved_appt)
 
@@ -305,7 +363,7 @@ class BookingService:
             payload.hairdresser_id, payload.appointment_date
         )
 
-        return self._build_appointment_response(saved_appt, service, hairdresser)
+        return self._build_appointment_response(saved_appt, hairdresser)
 
     # =========================================================
     # CONSULTAR, CANCELAR Y REPROGRAMAR CITAS (FR-08)
@@ -314,8 +372,8 @@ class BookingService:
     def list_my_appointments(self, current_user: User) -> List[AppointmentResponse]:
         rows = self.appt_repo.list_client_appointments(current_user.id)
         return [
-            self._build_appointment_response(appt, service, hairdresser)
-            for appt, service, hairdresser in rows
+            self._build_appointment_response(appt, hairdresser)
+            for appt, _, hairdresser in rows
         ]
 
     def cancel_appointment(
@@ -331,7 +389,7 @@ class BookingService:
                 detail="Cita no encontrada",
             )
 
-        appt, service, hairdresser = detail
+        appt, _, hairdresser = detail
         self._authorize_appointment_access(appt, current_user, guest_phone)
 
         if appt.status == AppointmentStatus.CANCELLED:
@@ -341,13 +399,14 @@ class BookingService:
             )
 
         appt.status = AppointmentStatus.CANCELLED
+        self._enqueue_calendar(appt.id, CalendarAction.DELETE)
         self.db.commit()
         self.db.refresh(appt)
 
         self._invalidate_availability_cache(
             appt.hairdresser_id, appt.appointment_date
         )
-        return self._build_appointment_response(appt, service, hairdresser)
+        return self._build_appointment_response(appt, hairdresser)
 
     def reschedule_appointment(
         self,
@@ -362,13 +421,19 @@ class BookingService:
                 detail="Cita no encontrada",
             )
 
-        appt, service, current_hairdresser = detail
+        appt, _, current_hairdresser = detail
         self._authorize_appointment_access(appt, current_user, payload.guest_phone)
 
         if appt.status == AppointmentStatus.CANCELLED:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No se puede reprogramar una cita cancelada",
+            )
+
+        if is_past(payload.appointment_date, payload.start_time, self._now()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No se puede reprogramar a una fecha u hora pasada",
             )
 
         target_hairdresser_id = payload.hairdresser_id or appt.hairdresser_id
@@ -379,7 +444,9 @@ class BookingService:
                 detail="Peluquero destino no encontrado",
             )
 
-        new_end_time = self._add_minutes(payload.start_time, service.duration_minutes)
+        new_end_time = self._add_minutes(
+            payload.start_time, appt.total_duration_minutes
+        )
         day_of_week = payload.appointment_date.weekday()
         schedules = self.appt_repo.get_active_schedules_for_day(
             target_hairdresser_id, day_of_week
@@ -420,6 +487,7 @@ class BookingService:
             appt.start_time = payload.start_time
             appt.end_time = new_end_time
 
+            self._enqueue_calendar(appt.id, CalendarAction.UPDATE)
             self.db.commit()
             self.db.refresh(appt)
         except IntegrityError:
@@ -434,7 +502,7 @@ class BookingService:
             target_hairdresser_id, payload.appointment_date
         )
 
-        return self._build_appointment_response(appt, service, target_hairdresser)
+        return self._build_appointment_response(appt, target_hairdresser)
 
     def _authorize_appointment_access(
         self,
@@ -456,16 +524,29 @@ class BookingService:
 
     @staticmethod
     def _build_appointment_response(
-        appt: Appointment, service, hairdresser: User
+        appt: Appointment, hairdresser: User
     ) -> AppointmentResponse:
+        items = sorted(appt.items, key=lambda i: CATEGORY_ORDER.index(i.category))
         return AppointmentResponse(
             id=appt.id,
             hairdresser_id=appt.hairdresser_id,
             hairdresser_name=hairdresser.full_name,
             service_id=appt.service_id,
-            service_name=service.name,
-            service_price=service.price,
-            duration_minutes=service.duration_minutes,
+            service_name=" + ".join(i.service_name for i in items),
+            service_price=appt.total_price,
+            duration_minutes=appt.total_duration_minutes,
+            services=[
+                AppointmentItemResponse(
+                    service_id=i.service_id,
+                    category=i.category,
+                    service_name=i.service_name,
+                    price=i.price,
+                    duration_minutes=i.duration_minutes,
+                )
+                for i in items
+            ],
+            total_price=appt.total_price,
+            total_duration_minutes=appt.total_duration_minutes,
             client_id=appt.client_id,
             client_name=appt.guest_name or "Cliente Registrado",
             client_phone=appt.guest_phone,

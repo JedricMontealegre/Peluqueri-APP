@@ -33,13 +33,19 @@ def get_public_hairdressers(db: Session = Depends(get_db)):
 def get_availability(
     peluquero_id: int = Query(..., description="ID del peluquero"),
     fecha: date = Query(..., description="Fecha a consultar (YYYY-MM-DD)"),
+    servicio_ids: Optional[List[int]] = Query(
+        None, description="IDs de los servicios elegidos (uno por categoría)"
+    ),
     servicio_id: Optional[int] = Query(
-        None, description="ID del servicio para calcular duración exacta"
+        None, description="ID de un solo servicio (compatibilidad)"
     ),
     db: Session = Depends(get_db),
 ):
     """Consulta las franjas horarias libres (con soporte de caché en Redis)."""
     service = BookingService(db)
+    ids = list(servicio_ids or [])
+    if servicio_id is not None and servicio_id not in ids:
+        ids.append(servicio_id)
     return service.get_available_slots(
-        hairdresser_id=peluquero_id, target_date=fecha, service_id=servicio_id
+        hairdresser_id=peluquero_id, target_date=fecha, service_ids=ids
     )

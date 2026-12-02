@@ -44,8 +44,10 @@ class ScheduleService:
                     start_time=appt.start_time,
                     end_time=appt.end_time,
                     status=appt.status,
-                    service_name=service.name,
-                    duration_minutes=service.duration_minutes,
+                    service_name=" + ".join(
+                        item.service_name for item in appt.items
+                    ) or service.name,
+                    duration_minutes=appt.total_duration_minutes or service.duration_minutes,
                     client_name=client_name,
                     client_phone=client_phone,
                     is_guest=is_guest,
