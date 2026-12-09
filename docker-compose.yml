@@ -41,6 +41,11 @@ services:
       DATABASE_URL: postgresql://admin:adminpassword@db:5432/peluqueriapp
       REDIS_URL: redis://redis:6379/0
       SECRET_KEY: super_secret_jwt_key_peluqueriapp_2026
+      GOOGLE_CALENDAR_ID: ${GOOGLE_CALENDAR_ID:-}
+      GOOGLE_CREDENTIALS_FILE: ${GOOGLE_CREDENTIALS_FILE:-}
+    volumes:
+      - uploads_data:/app/uploads
+      - ./secrets:/secrets:ro
     depends_on:
       db:
         condition: service_healthy
@@ -60,3 +65,4 @@ services:
 
 volumes:
   postgres_data:
+  uploads_data:
