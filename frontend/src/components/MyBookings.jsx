@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, hora } from '../api.js'
+import { api, hora, dinero } from '../api.js'
+import Reprogramar from './Reprogramar.jsx'
 
 function MyBookings({ token }) {
   const [citas, setCitas] = useState([])
+  const [reprogramando, setReprogramando] = useState(null)
   const [error, setError] = useState('')
 
   const cargar = useCallback(() => {
@@ -16,6 +18,7 @@ function MyBookings({ token }) {
   }, [cargar])
 
   async function cancelar(id) {
+    if (!window.confirm('¿Seguro que quieres cancelar esta cita?')) return
     setError('')
     try {
       await api(`/reservas/${id}/cancelar`, { method: 'PATCH', token })
@@ -31,15 +34,36 @@ function MyBookings({ token }) {
       {citas.length === 0 && <p>Aún no tienes reservas.</p>}
       <ul className="lista">
         {citas.map((c) => (
-          <li key={c.id} className="fila">
-            <div>
-              <strong>{c.service_name}</strong>
-              <span>
-                {c.appointment_date} · {hora(c.start_time)} · {c.hairdresser_name}
-              </span>
-              <span className={`estado ${c.status}`}>{c.status}</span>
+          <li key={c.id}>
+            <div className="fila">
+              <div className="info">
+                <strong>{c.service_name}</strong>
+                <span>
+                  {c.appointment_date} · {hora(c.start_time)} · {c.hairdresser_name}
+                </span>
+                <span>
+                  Total {dinero(c.total_price)} · {c.total_duration_minutes} min
+                </span>
+                <span className={`estado ${c.status}`}>{c.status}</span>
+              </div>
+              {c.status === 'CONFIRMED' && (
+                <div className="botones">
+                  <button onClick={() => setReprogramando(c.id)}>Reprogramar</button>
+                  <button onClick={() => cancelar(c.id)}>Cancelar</button>
+                </div>
+              )}
             </div>
-            {c.status === 'CONFIRMED' && <button onClick={() => cancelar(c.id)}>Cancelar</button>}
+            {reprogramando === c.id && (
+              <Reprogramar
+                cita={c}
+                token={token}
+                onCerrar={() => setReprogramando(null)}
+                onListo={() => {
+                  setReprogramando(null)
+                  cargar()
+                }}
+              />
+            )}
           </li>
         ))}
       </ul>
