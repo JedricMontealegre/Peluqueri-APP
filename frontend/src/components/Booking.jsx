@@ -1,18 +1,12 @@
 import { useEffect, useState } from 'react'
-import { api, hora } from '../api.js'
-
-function hoy() {
-  const d = new Date()
-  const mes = String(d.getMonth() + 1).padStart(2, '0')
-  const dia = String(d.getDate()).padStart(2, '0')
-  return `${d.getFullYear()}-${mes}-${dia}`
-}
+import { api, hora, hoy, dinero, CATEGORIAS } from '../api.js'
+import Servicios from './Servicios.jsx'
 
 function Booking({ token }) {
   const [paso, setPaso] = useState(1)
   const [servicios, setServicios] = useState([])
   const [peluqueros, setPeluqueros] = useState([])
-  const [servicio, setServicio] = useState(null)
+  const [seleccion, setSeleccion] = useState({})
   const [peluquero, setPeluquero] = useState('')
   const [fecha, setFecha] = useState(hoy())
   const [franjas, setFranjas] = useState([])
@@ -32,19 +26,26 @@ function Booking({ token }) {
       .catch((e) => setError(e.message))
   }, [])
 
+  const elegidos = CATEGORIAS.map(([codigo]) => seleccion[codigo]).filter(Boolean)
+  const totalPrecio = elegidos.reduce((suma, s) => suma + s.price, 0)
+  const totalMinutos = elegidos.reduce((suma, s) => suma + s.duration_minutes, 0)
+
   function elegirServicio(s) {
-    setServicio(s)
     setError('')
-    setPaso(2)
+    setSeleccion((actual) => {
+      const nueva = { ...actual }
+      if (nueva[s.category] && nueva[s.category].id === s.id) delete nueva[s.category]
+      else nueva[s.category] = s
+      return nueva
+    })
   }
 
-  async function verHorarios() {
+  async function irAHoras() {
     setError('')
     setCargando(true)
     try {
-      const data = await api(
-        `/disponibilidad?peluquero_id=${peluquero}&fecha=${fecha}&servicio_id=${servicio.id}`,
-      )
+      const ids = elegidos.map((s) => `servicio_ids=${s.id}`).join('&')
+      const data = await api(`/disponibilidad?peluquero_id=${peluquero}&fecha=${fecha}&${ids}`)
       setFranjas(data.slots)
       setFranja(null)
       setPaso(3)
@@ -62,7 +63,7 @@ function Booking({ token }) {
     try {
       const body = {
         hairdresser_id: Number(peluquero),
-        service_id: servicio.id,
+        service_ids: elegidos.map((s) => s.id),
         appointment_date: fecha,
         start_time: franja.start_time,
       }
@@ -82,7 +83,7 @@ function Booking({ token }) {
 
   function reiniciar() {
     setPaso(1)
-    setServicio(null)
+    setSeleccion({})
     setFranja(null)
     setCita(null)
     setError('')
@@ -92,16 +93,25 @@ function Booking({ token }) {
     return (
       <div className="card">
         <h2>¡Cita confirmada!</h2>
+        <ul className="resumen">
+          {cita.services.map((s) => (
+            <li key={s.service_id}>
+              <span>{s.service_name}</span>
+              <span>{dinero(s.price)}</span>
+            </li>
+          ))}
+        </ul>
         <p>
-          <strong>{cita.service_name}</strong> con {cita.hairdresser_name}
+          <strong>Total: {dinero(cita.total_price)}</strong> · {cita.total_duration_minutes} min
         </p>
         <p>
-          {cita.appointment_date} a las {hora(cita.start_time)}
+          Con {cita.hairdresser_name}, el {cita.appointment_date} a las {hora(cita.start_time)}
         </p>
         <p>Número de cita: {cita.id}</p>
         {!token && (
           <p className="nota">
-            Guarda el número de cita y tu teléfono: los necesitas para cancelarla.
+            Guarda el número de cita y tu teléfono: los necesitas para cancelarla en la pestaña
+            «Cancelar cita».
           </p>
         )}
         <button className="primary" onClick={reiniciar}>
@@ -117,19 +127,19 @@ function Booking({ token }) {
 
       {paso === 1 && (
         <>
-          <h2>Elige un servicio</h2>
-          <ul className="lista">
-            {servicios.map((s) => (
-              <li key={s.id}>
-                <button className="opcion" onClick={() => elegirServicio(s)}>
-                  <strong>{s.name}</strong>
-                  <span>
-                    {s.duration_minutes} min · ${s.price.toLocaleString('es-CO')}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <h2>Elige tus servicios</h2>
+          <p className="nota">Puedes elegir uno por categoría.</p>
+          <Servicios servicios={servicios} seleccion={seleccion} onElegir={elegirServicio} />
+          <div className="barra-total">
+            <span>
+              {elegidos.length === 0
+                ? 'Aún no has elegido servicios'
+                : `${elegidos.length} servicio(s) · ${totalMinutos} min · ${dinero(totalPrecio)}`}
+            </span>
+            <button className="primary" disabled={elegidos.length === 0} onClick={() => setPaso(2)}>
+              Continuar
+            </button>
+          </div>
         </>
       )}
 
@@ -160,7 +170,7 @@ function Booking({ token }) {
             <button
               className="primary"
               disabled={!peluquero || !fecha || cargando}
-              onClick={verHorarios}
+              onClick={irAHoras}
             >
               {cargando ? 'Buscando...' : 'Ver horarios'}
             </button>
@@ -195,8 +205,19 @@ function Booking({ token }) {
       {paso === 4 && (
         <form onSubmit={confirmar}>
           <h2>Confirma tu cita</h2>
+          <ul className="resumen">
+            {elegidos.map((s) => (
+              <li key={s.id}>
+                <span>{s.name}</span>
+                <span>{dinero(s.price)}</span>
+              </li>
+            ))}
+          </ul>
           <p>
-            {servicio.name} · {fecha} · {hora(franja.start_time)}
+            <strong>Total: {dinero(totalPrecio)}</strong> · {totalMinutos} min
+          </p>
+          <p>
+            {fecha} · {hora(franja.start_time)}
           </p>
 
           {!token && (
@@ -232,7 +253,7 @@ function Booking({ token }) {
           )}
 
           <div className="botones">
-            <button type="button" onClick={() => setPaso(3)}>
+            <button type="button" disabled={cargando} onClick={irAHoras}>
               Atrás
             </button>
             <button className="primary" disabled={cargando}>

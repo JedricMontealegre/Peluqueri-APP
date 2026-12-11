@@ -208,3 +208,106 @@ button.link {
   font-size: 0.9rem;
   color: #6b6375;
 }
+
+nav {
+  flex-wrap: wrap;
+}
+
+.categoria h3 {
+  margin: 16px 0 8px;
+  color: #6d28d9;
+}
+
+.tarjeta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  text-align: left;
+}
+
+.tarjeta.activa {
+  border-color: #6d28d9;
+  background: #f3ecff;
+  box-shadow: 0 0 0 2px #6d28d9;
+}
+
+.tarjeta-texto {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.tarjeta-texto small {
+  color: #6b6375;
+}
+
+.miniatura {
+  width: 64px;
+  height: 64px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 6px;
+  background: #ece9f5;
+}
+
+.miniatura.vacia {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1.4rem;
+  font-weight: 700;
+  color: #6d28d9;
+}
+
+.barra-total {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid #6d28d9;
+  border-radius: 8px;
+}
+
+.resumen {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 8px;
+}
+
+.resumen li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid #eee;
+}
+
+.fila {
+  flex-wrap: wrap;
+}
+
+.fila .info {
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.subformulario {
+  margin-top: 10px;
+  padding: 12px;
+  background: #faf9fc;
+  border: 1px solid #e5e4e7;
+  border-radius: 8px;
+}
+
+.vacio {
+  color: #6b6375;
+}

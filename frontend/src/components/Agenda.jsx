@@ -1,12 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api, hora } from '../api.js'
-
-function hoy() {
-  const d = new Date()
-  const mes = String(d.getMonth() + 1).padStart(2, '0')
-  const dia = String(d.getDate()).padStart(2, '0')
-  return `${d.getFullYear()}-${mes}-${dia}`
-}
+import { api, hora, hoy } from '../api.js'
 
 function Agenda({ token }) {
   const [fecha, setFecha] = useState(hoy())
@@ -34,7 +27,11 @@ function Agenda({ token }) {
         Ver todas las fechas
       </button>
 
-      {citas.length === 0 && <p>No hay citas.</p>}
+      {citas.length === 0 && !error && (
+        <p className="vacio">
+          {fecha ? 'No tienes citas para esta fecha.' : 'Aún no tienes citas registradas.'}
+        </p>
+      )}
       <ul className="lista">
         {citas.map((c) => (
           <li key={c.id} className="fila">
@@ -42,6 +39,7 @@ function Agenda({ token }) {
               <strong>
                 {hora(c.start_time)} - {hora(c.end_time)} · {c.service_name}
               </strong>
+              <span>{c.duration_minutes} min</span>
               <span>
                 {c.appointment_date} · {c.client_name}
                 {c.is_guest ? ' (invitado)' : ''}
