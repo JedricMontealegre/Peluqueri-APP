@@ -4,10 +4,13 @@ import Booking from './components/Booking.jsx'
 import MyBookings from './components/MyBookings.jsx'
 import Agenda from './components/Agenda.jsx'
 import Admin from './components/Admin.jsx'
+import AdminServicios from './components/AdminServicios.jsx'
+import CancelarInvitado from './components/CancelarInvitado.jsx'
 
 const TABS = {
   GUEST: [
     ['reservar', 'Reservar'],
+    ['cancelar', 'Cancelar cita'],
     ['login', 'Ingresar'],
   ],
   CLIENT: [
@@ -15,7 +18,10 @@ const TABS = {
     ['mis', 'Mis reservas'],
   ],
   HAIRDRESSER: [['agenda', 'Mi agenda']],
-  ADMIN: [['admin', 'Administración']],
+  ADMIN: [
+    ['admin', 'Administración'],
+    ['catalogo', 'Catálogo'],
+  ],
 }
 
 function leerSesion() {
@@ -75,10 +81,12 @@ function App() {
 
       <main>
         {activeView === 'reservar' && <Booking token={token} />}
+        {activeView === 'cancelar' && <CancelarInvitado />}
         {activeView === 'login' && <Login onLogin={iniciarSesion} />}
         {activeView === 'mis' && <MyBookings token={token} />}
         {activeView === 'agenda' && <Agenda token={token} />}
         {activeView === 'admin' && <Admin token={token} />}
+        {activeView === 'catalogo' && <AdminServicios token={token} />}
       </main>
     </div>
   )
